@@ -116,3 +116,13 @@
     background-image: var(--gradient-hero);
   }
 }
+
+/* Keep Google Translate UI out of layout flow when using script-based translation */
+.goog-te-banner-frame.skiptranslate,
+body > .skiptranslate {
+  display: none !important;
+}
+
+body {
+  top: 0 !important;
+}
