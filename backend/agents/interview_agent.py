@@ -83,8 +83,13 @@ def lifecycle_node(state: AgentState) -> AgentState:
     is_new_interview = not interview_state.get("initial_symptoms")
 
     if has_pending_question:
-        new_evidence = answer_to_evidence(current_question, message, age, sex)
-        logger.info("lifecycle: answered pending question -> %s", new_evidence)
+        # Pass already_asked=True if this question ID was previously asked
+        # so that 'unknown' answers get resolved to 'absent' and break loops
+        asked_ids = set(interview_state.get("asked_question_ids", []))
+        q_item_ids = {item.get("id") for item in current_question.get("items", []) if item.get("id")}
+        already_asked = bool(q_item_ids & asked_ids)
+        new_evidence = answer_to_evidence(current_question, message, age, sex, already_asked=already_asked)
+        logger.info("lifecycle: answered pending question (already_asked=%s) -> %s", already_asked, new_evidence)
         updated_state = continue_interview(interview_state, new_evidence)
         return {**state, "new_evidence": new_evidence, "interview_state": updated_state}
 

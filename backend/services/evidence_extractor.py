@@ -147,7 +147,12 @@ def extract_evidence(message: str, age: int, sex: str, use_llm_fallback: bool = 
     return result
 
 
-def answer_to_evidence(question: dict, answer: str, age: int, sex: str) -> list[dict]:
+def answer_to_evidence(question: dict, answer: str, age: int, sex: str, already_asked: bool = False) -> list[dict]:
+    """
+    Convert user answer to Infermedica evidence format.
+    already_asked: if True and answer resolves to 'unknown', use 'absent' instead
+    so Infermedica doesn't loop on the same question.
+    """
     q_type = question.get("type", "single")
     items = question.get("items", [])
     question_text = question.get("text", "")
@@ -162,6 +167,11 @@ def answer_to_evidence(question: dict, answer: str, age: int, sex: str) -> list[
         if not item_id:
             return []
         choice_id = _interpret_answer(question_text, answer)
+        # If user was unclear and this question was already asked, treat as absent
+        # to prevent Infermedica from asking the same thing again
+        if choice_id == "unknown" and already_asked:
+            logger.info("answer_to_evidence: 'unknown' on repeated question %s -> forcing 'absent'", item_id)
+            choice_id = "absent"
         logger.info("answer_to_evidence [single]: %s -> %s", item_id, choice_id)
         return [{"id": item_id, "choice_id": choice_id, "source": "suggest"}]
 

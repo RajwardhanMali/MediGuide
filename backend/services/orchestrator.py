@@ -1,13 +1,10 @@
 """
-Orchestrator — dual-module architecture:
-  Module A: Infermedica interview (LangGraph agent)
-  Module B: General conversation handler
-
-Key rules:
-- If interview_state.interview_complete is True, skip Infermedica entirely
-- Language is locked after turn 1 using interview_state.language
-- Both modules can produce blocks in the same response
-- Conversation history is stored in interview_state.conversation_history (capped at 40 msgs)
+Orchestrator — dual-module architecture.
+Fixes:
+- triage undefined: persist triage/conditions into interview_state so they survive post-interview turns
+- lost context: inject diagnosed conditions + conversation summary into health query context
+- search context loss: pass full conversation history to _extract_search_query
+- source citations: web results auto-attached to health answers
 """
 import logging
 from typing import Any
@@ -19,13 +16,10 @@ from services.conversation_handler import (
     handle_off_topic,
     handle_emergency,
     build_symptom_check_prompt,
-    summarise_conditions_for_user,
 )
 from agents.interview_agent import interview_graph
 
 logger = logging.getLogger(__name__)
-
-CONV_ONLY_INTENTS = {"CHITCHAT", "OFF_TOPIC", "HEALTH_QUERY", "SEARCH_REQUEST"}
 
 
 def _build_plain_reply(blocks: list[dict]) -> str:
@@ -60,12 +54,9 @@ def _append_history(state: dict, role: str, content: str) -> dict:
 
 
 def _resolve_language(message: str, interview_state: dict, requested_lang: str) -> str:
-    """Return the effective language, locking it on the first real turn."""
-    # If already locked in state, always use that
     stored = interview_state.get("language")
     if stored and interview_state.get("initial_symptoms"):
         return stored
-    # First turn — detect only for longer messages
     if len(message.strip().split()) <= 2:
         return requested_lang
     detected = detect_language(message)
@@ -73,10 +64,25 @@ def _resolve_language(message: str, interview_state: dict, requested_lang: str) 
 
 
 def _is_interview_active(interview_state: dict) -> bool:
-    """True only if an interview has started AND is not yet complete."""
     started = bool(interview_state.get("initial_symptoms"))
     completed = interview_state.get("interview_complete", False)
     return started and not completed
+
+
+def _build_medical_context(interview_state: dict) -> str:
+    """
+    Build a context string from completed interview results.
+    Injected into conversation module prompts so the LLM knows what was diagnosed.
+    """
+    parts = []
+    conditions = interview_state.get("conditions", [])
+    triage = interview_state.get("triage", {}) or {}
+    if conditions:
+        names = [c.get("common_name") or c.get("name", "") for c in conditions[:3]]
+        parts.append(f"Previously assessed conditions: {', '.join(names)}.")
+    if triage.get("triage_level"):
+        parts.append(f"Triage level: {triage.get('label', triage.get('triage_level'))}.")
+    return " ".join(parts)
 
 
 def run_chat(
@@ -89,19 +95,14 @@ def run_chat(
 
     # ── Language ───────────────────────────────────────────────────────────────
     effective_lang = _resolve_language(message, interview_state, language)
-    if not interview_state.get("initial_symptoms"):
-        logger.info("Language locked to: %s", effective_lang)
-    else:
-        logger.info("Continuing in language: %s", effective_lang)
-
     english_message = translate_to_english(message, effective_lang)
 
-    # ── Determine mode ─────────────────────────────────────────────────────────
     interview_active = _is_interview_active(interview_state)
+    post_interview = interview_state.get("interview_complete", False)
     history = _get_history(interview_state)
+    medical_context = _build_medical_context(interview_state)
 
-    # ── Run intent classification (always needed) ──────────────────────────────
-    # We run the agent regardless, but guard it from re-running Infermedica post-completion
+    # ── Run agent (always — for intent classification) ─────────────────────────
     agent_input = {
         "message": english_message,
         "age": age,
@@ -123,69 +124,66 @@ def run_chat(
     agent_blocks: list[dict] = agent_result.get("blocks", [])
     updated_interview_state: dict = agent_result.get("interview_state", interview_state)
     interview_just_completed: bool = agent_result.get("interview_complete", False)
-    conditions: list = agent_result.get("conditions", [])
-    triage: dict | None = agent_result.get("triage")
+
+    # ── Triage/conditions: prefer from agent result, fall back to state ────────
+    # This fixes "triage: undefined" — when post-interview turns come in, the agent
+    # returns empty conditions/triage, but the data lives in interview_state already.
+    conditions: list = agent_result.get("conditions") or interview_state.get("conditions", [])
+    triage: dict | None = agent_result.get("triage") or interview_state.get("triage")
+
+    # When interview just completed, persist results into state for future turns
+    if interview_just_completed:
+        updated_interview_state["conditions"] = agent_result.get("conditions", [])
+        updated_interview_state["triage"] = agent_result.get("triage")
 
     # ── Conversation module ────────────────────────────────────────────────────
     conv_blocks: list[dict] = []
 
-    # Post-interview: treat ALL intents as conversation (Infermedica is done)
-    post_interview = interview_state.get("interview_complete", False)
-
     if intent == "EMERGENCY":
         conv_blocks = handle_emergency()
-        agent_blocks = []  # emergency overrides everything
+        agent_blocks = []
 
     elif post_interview:
-        # Interview already complete — route everything to conversation module
+        agent_blocks = []  # never re-show Infermedica blocks post-interview
+
         if intent == "CHITCHAT":
             conv_blocks = handle_chitchat(english_message, history)
         elif intent == "OFF_TOPIC":
             conv_blocks = handle_off_topic(english_message)
         elif intent == "SEARCH_REQUEST":
-            conv_blocks = handle_search_request(english_message, history)
+            # Pass history so the query extractor knows "this" refers to what was discussed
+            conv_blocks = handle_search_request(english_message, history, medical_context)
         else:
-            # HEALTH_QUERY, REPORT_SYMPTOM, ANSWER_QUESTION — all become health queries post-interview
-            conv_blocks = handle_health_query(english_message, history)
+            # HEALTH_QUERY / REPORT_SYMPTOM / ANSWER_QUESTION post-interview
+            # Inject diagnosed conditions as context so the LLM gives relevant answers
+            conv_blocks = handle_health_query(english_message, history, medical_context)
             conv_blocks.append({
                 "type": "symptom_check_prompt",
                 "content": "Would you like to start a new symptom assessment?",
             })
-        # Never show Infermedica blocks after completion
-        agent_blocks = []
 
     else:
-        # Interview active or not started yet
         if intent == "CHITCHAT":
             conv_blocks = handle_chitchat(english_message, history)
-
         elif intent == "OFF_TOPIC":
             conv_blocks = handle_off_topic(english_message)
-
         elif intent == "HEALTH_QUERY":
-            conv_blocks = handle_health_query(english_message, history)
+            conv_blocks = handle_health_query(english_message, history, medical_context)
             if not interview_active:
                 conv_blocks.append(build_symptom_check_prompt(english_message))
-
         elif intent == "SEARCH_REQUEST":
-            conv_blocks = handle_search_request(english_message, history)
-
+            conv_blocks = handle_search_request(english_message, history, medical_context)
         elif intent in ("REPORT_SYMPTOM", "ANSWER_QUESTION"):
-            # Infermedica module handles this — agent_blocks already set
-            # Add a brief conversational acknowledgement if interview just started
             if not interview_active and agent_blocks:
                 conv_blocks = [{
                     "type": "text",
                     "content": "I'll help you assess those symptoms. Let me ask you a few questions.",
                 }]
 
-    # ── Merge: conv first, then Infermedica ────────────────────────────────────
+    # ── Merge ──────────────────────────────────────────────────────────────────
     all_blocks = conv_blocks + agent_blocks
 
-    # NOTE: The summary block from generate_completion_blocks is self-contained.
-    # Do NOT add extra condition summary blocks — one unified card is cleaner.
-
-    # ── Translate non-English responses ───────────────────────────────────────
+    # ── Translate ──────────────────────────────────────────────────────────────
     if effective_lang != "en":
         translated = []
         for block in all_blocks:

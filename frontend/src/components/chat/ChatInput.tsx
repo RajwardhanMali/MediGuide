@@ -15,24 +15,15 @@ import { Send, Paperclip, Mic, MicOff, Loader2, Plus } from "lucide-react";
 import { toast } from "sonner";
 
 export function ChatInput() {
-  const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || "http://127.0.0.1:8000";
-  // warn if using default address
-  if (!import.meta.env.VITE_BACKEND_URL) {
-    console.warn('VITE_BACKEND_URL not set; defaulting to', BACKEND_URL);
-  } else {
-    console.debug('Using backend URL', BACKEND_URL);
-  }
   const isMobile = useMobile();
-  const { user, profile } = useAuthStore();
+  const { user } = useAuthStore();
   const {
     currentSessionId,
     fetchSessions,
-    interviewStates,
-    setInterviewState,
-    setLastChatResponse,
     sendMessage,
     setSendingMessage,
     lastChatResponse,
+    sendingMessage,
   } = useChatStore();
   const { sessionId } = useParams();
   const navigate = useNavigate();
@@ -46,15 +37,16 @@ export function ChatInput() {
   const recognitionRef = useRef<any>(null);
 
   const activeSessionId = sessionId || currentSessionId;
+  const busy = sending || sendingMessage;
 
   const handleSend = async (override?: string) => {
     const messageText = override !== undefined ? override : text.trim();
-    if (!messageText) return;
+    if (!messageText || busy) return;
     if (!user) {
-      toast.error('You must be signed in to send messages');
+      toast.error("You must be signed in to send messages");
       return;
     }
-    if (sending) return;
+
     setText("");
     setFile(null);
     setSending(true);
@@ -62,18 +54,15 @@ export function ChatInput() {
 
     try {
       const sid = await sendMessage(messageText);
-      // navigate to new session if needed
       if (!activeSessionId) {
         navigate(`/chat/${sid}`, { replace: true });
       }
-
-      // if this was the first message we should refresh sessions list
       if (activeSessionId === null) {
         fetchSessions(user.id);
       }
     } catch (err: any) {
-      console.error('handleSend error:', err);
-      toast.error(`Failed to send message${err?.message ? `: ${err.message}` : ''}`);
+      console.error("handleSend error:", err);
+      toast.error(`Failed to send message${err?.message ? `: ${err.message}` : ""}`);
     } finally {
       setSending(false);
       setSendingMessage(false);
@@ -87,9 +76,8 @@ export function ChatInput() {
     }
   };
 
-  // determine if last response contains an active question
   const lastQuestion = lastChatResponse?.blocks
-    ? [...lastChatResponse.blocks].reverse().find((b: any) => b.type === 'question')
+    ? [...lastChatResponse.blocks].reverse().find((b: any) => b.type === "question")
     : null;
 
   const toggleRecording = () => {
@@ -136,11 +124,13 @@ export function ChatInput() {
             <button
               onClick={() => setFile(null)}
               className="ml-auto text-xs hover:text-destructive"
+              disabled={busy}
             >
-              ✕
+              x
             </button>
           </div>
         )}
+
         <div className="flex items-end gap-2">
           <input
             ref={fileRef}
@@ -151,9 +141,9 @@ export function ChatInput() {
               setFile(e.target.files?.[0] || null);
               setMenuOpen(false);
             }}
+            disabled={busy}
           />
 
-          {/* Desktop: Show file and voice buttons */}
           {!isMobile && (
             <>
               <Button
@@ -161,6 +151,7 @@ export function ChatInput() {
                 size="icon"
                 className="shrink-0 text-muted-foreground hover:text-primary"
                 onClick={() => fileRef.current?.click()}
+                disabled={busy}
               >
                 <Paperclip className="h-5 w-5" />
               </Button>
@@ -169,17 +160,13 @@ export function ChatInput() {
                 size="icon"
                 className={`shrink-0 ${recording ? "text-destructive animate-pulse" : "text-muted-foreground hover:text-primary"}`}
                 onClick={toggleRecording}
+                disabled={busy}
               >
-                {recording ? (
-                  <MicOff className="h-5 w-5" />
-                ) : (
-                  <Mic className="h-5 w-5" />
-                )}
+                {recording ? <MicOff className="h-5 w-5" /> : <Mic className="h-5 w-5" />}
               </Button>
             </>
           )}
 
-          {/* Mobile: Show dropdown menu with plus icon */}
           {isMobile && (
             <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
               <DropdownMenuTrigger asChild>
@@ -187,6 +174,7 @@ export function ChatInput() {
                   variant="ghost"
                   size="icon"
                   className="shrink-0 text-muted-foreground hover:text-primary"
+                  disabled={busy}
                 >
                   <Plus className="h-5 w-5" />
                 </Button>
@@ -213,53 +201,34 @@ export function ChatInput() {
             </DropdownMenu>
           )}
 
-            {/* if there's a single-choice question, show floating buttons above the textarea */}
-        {lastQuestion && lastQuestion.question_type === 'single' && (
-          <div className="flex gap-2 mb-2">
-            {['Yes', 'No', 'Not Sure'].map((opt) => (
-              <Button
-                key={opt}
-                variant="outline"
-                size="sm"
-                onClick={() => handleSend(opt.toLowerCase())}
-                className="flex-1"
-              >
-                {opt}
-              </Button>
-            ))}
-          </div>
-        )}
-
-        <Textarea
-          value={text}
-          onChange={(e) => setText(e.target.value)}
-          onKeyDown={handleKeyDown}
-          placeholder={
-            lastQuestion && lastQuestion.question_type === 'group_single'
-              ? lastQuestion.content
-              : 'Describe your symptoms...'
-          }
-          className="min-h-[44px] max-h-32 resize-none rounded-xl border-2 focus-visible:ring-primary/30"
-          rows={1}
-        />
-        <Button
-          onClick={handleSend}
-          disabled={!text.trim() || sending || !user}
-          size="icon"
-          className="shrink-0 gradient-hero text-primary-foreground border-0 h-11 w-11 rounded-xl"
-        >
-          {sending ? (
-            <Loader2 className="h-5 w-5 animate-spin" />
-          ) : (
-            <Send className="h-5 w-5" />
-          )}
-        </Button>
+          <Textarea
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            onKeyDown={handleKeyDown}
+            placeholder={
+              lastQuestion && lastQuestion.question_type === "group_single"
+                ? "Describe your answer..."
+                : "Describe your symptoms..."
+            }
+            className="min-h-[44px] max-h-32 resize-none rounded-xl border-2 focus-visible:ring-primary/30"
+            rows={1}
+            disabled={busy}
+          />
+          <Button
+            onClick={() => handleSend()}
+            disabled={!text.trim() || busy || !user}
+            size="icon"
+            className="shrink-0 gradient-hero text-primary-foreground border-0 h-11 w-11 rounded-xl"
+          >
+            {busy ? <Loader2 className="h-5 w-5 animate-spin" /> : <Send className="h-5 w-5" />}
+          </Button>
         </div>
+
         <p className="text-[11px] text-muted-foreground text-center mt-2">
-          MEDIGUIDE AI can make mistakes. Not a substitute for professional
-          medical advice.
+          MEDIGUIDE AI can make mistakes. Not a substitute for professional medical advice.
         </p>
       </div>
     </div>
   );
 }
+

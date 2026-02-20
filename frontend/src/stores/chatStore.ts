@@ -25,12 +25,16 @@ interface ChatState {
   sendingMessage: boolean;
   interviewStates: Record<string, any>;
   lastChatResponse: ChatResponse | null;
+  needsSetupProfile: boolean;
+  userProfileOverride: { age: number; sex: 'male' | 'female' } | null;
   setSessions: (sessions: ChatSession[]) => void;
   setCurrentSessionId: (id: string | null) => void;
   setMessages: (messages: ChatMessage[]) => void;
   setSendingMessage: (sending: boolean) => void;
   setInterviewState: (sessionId: string, state: any) => void;
-  setLastChatResponse: (resp: ChatResponse) => void;
+  setLastChatResponse: (resp: ChatResponse | null) => void;
+  setNeedsSetupProfile: (value: boolean) => void;
+  setUserProfileOverride: (value: { age: number; sex: 'male' | 'female' } | null) => void;
   fetchSessions: (userId: string) => Promise<void>;
   fetchMessages: (sessionId: string) => Promise<void>;
   createSession: (userId: string, title?: string) => Promise<string>;
@@ -52,12 +56,16 @@ export const useChatStore = create<ChatState>((set, get) => ({
   sendingMessage: false,
   interviewStates: {},
   lastChatResponse: null,
+  needsSetupProfile: true,
+  userProfileOverride: null,
   setSessions: (sessions) => set({ sessions }),
   setCurrentSessionId: (id) => set({ currentSessionId: id }),
   setMessages: (messages) => set({ messages }),
   setSendingMessage: (sending) => set({ sendingMessage: sending }),
   setInterviewState: (sessionId, state) => set((s) => ({ interviewStates: { ...s.interviewStates, [sessionId]: state } })),
   setLastChatResponse: (resp) => set({ lastChatResponse: resp }),
+  setNeedsSetupProfile: (value) => set({ needsSetupProfile: value }),
+  setUserProfileOverride: (value) => set({ userProfileOverride: value }),
   fetchSessions: async (userId) => {
     set({ loadingSessions: true });
     const { data } = await supabase
@@ -137,7 +145,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         interview_state: sid ? get().interviewStates[sid] || {} : {},
         language: 'en',
       };
-      if (profile) {
+      if (profile || get().userProfileOverride) {
         let history: string[] = [];
         if (profile.medical_conditions) {
           if (Array.isArray(profile.medical_conditions)) {
@@ -150,8 +158,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
           }
         }
         payload.user_profile = {
-          age: profile.age,
-          sex: profile.gender || '',
+          age: get().userProfileOverride?.age ?? profile?.age,
+          sex: (get().userProfileOverride?.sex ?? profile?.gender) || '',
           medical_history: history,
         };
       }
