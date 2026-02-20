@@ -1,0 +1,11 @@
+fastapi
+uvicorn[standard]
+pydantic
+groq
+infermedica-api
+langgraph
+langchain-core
+pytest
+pytest-asyncio
+httpx
+python-dotenv
